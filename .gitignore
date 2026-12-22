@@ -1,0 +1,54 @@
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Training data
+data/train/
+data/val/
+data/test/
+data/
+
+# Model checkpoints
+checkpoints/
+checkpoints_v2/
+*.pth
+*.pt
+*.ckpt
+
+# Generated output
+output/*
+!output/.gitkeep
+
+# Logs
+*.log
+logs/
+
+# IDE and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Sensitive files
+.env
+*.pem
+*.key
+private_key*
+
+# Temporary files
+*.tmp
+*.bak
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# Project documentation - keep locally, don't upload
+Steganography project handoff notes for a new chat.docx
+Steganography_Project_Guide.docx
