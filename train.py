@@ -17,6 +17,7 @@ Message payload
 import argparse
 import os
 import json
+import math
 import time
 import numpy as np
 import torch
@@ -89,7 +90,6 @@ def train(args):
     model    = StegoAutoencoder(hidden_prep=32, hidden_enc=64).to(device)
     loss_fn  = StegoLoss(lambda_img=args.lambda_img, lambda_bit=args.lambda_bit)
     optimizer= optim.Adam(model.parameters(), lr=args.lr)
-    scheduler= optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs)
 
     os.makedirs(args.ckpt_dir, exist_ok=True)
     history   = []
@@ -103,9 +103,24 @@ def train(args):
         optimizer.load_state_dict(ckpt["optimizer_state_dict"])
         start_epoch = ckpt["epoch"] + 1
         best_loss = ckpt.get("best_loss", ckpt["loss"])
-        if "scheduler_state_dict" in ckpt:
-            scheduler.load_state_dict(ckpt["scheduler_state_dict"])
         print(f"[train] Resumed from epoch {ckpt['epoch']} (loss={best_loss:.4f})")
+
+    # Cosine schedule computed from the epoch number and the CURRENT --epochs,
+    # so a run can be resumed and extended without reusing the old schedule.
+    for group in optimizer.param_groups:
+        group["lr"] = group["initial_lr"] = args.lr
+    scheduler = optim.lr_scheduler.LambdaLR(
+        optimizer,
+        lambda e: 0.5 * (1 + math.cos(math.pi * min(e, args.epochs) / args.epochs)),
+    )
+    scheduler.last_epoch = start_epoch - 1
+    for group in optimizer.param_groups:
+        group["lr"] = args.lr * scheduler.lr_lambdas[0](start_epoch - 1)
+
+    hist_path = os.path.join(args.ckpt_dir, "history.json")
+    if args.resume and os.path.exists(hist_path):
+        with open(hist_path) as f:
+            history = [r for r in json.load(f) if r["epoch"] < start_epoch]
 
     for epoch in range(start_epoch, args.epochs + 1):
         model.train()
@@ -168,7 +183,11 @@ def train(args):
               f"BitAcc={record['bit_acc']:.4f} | Time={record['time_s']}s")
 
         # ─── Checkpoint ──────────────────────────────────────────────
-            # Always save full state so --resume never loses progress
+        # Update best_loss first so latest.pth stores the up-to-date value
+        is_best   = record["loss"] < best_loss
+        best_loss = min(best_loss, record["loss"])
+
+        # Always save full state so --resume never loses progress
         torch.save({
             "epoch": epoch,
             "model_state_dict": model.state_dict(),
@@ -178,8 +197,7 @@ def train(args):
             "best_loss": best_loss,
             "args": vars(args),
         }, os.path.join(args.ckpt_dir, "latest.pth"))
-        if record["loss"] < best_loss:
-            best_loss = record["loss"]
+        if is_best:
             ckpt_path = os.path.join(args.ckpt_dir, "best_model.pth")
             torch.save({
                 "epoch": epoch,
@@ -190,14 +208,13 @@ def train(args):
             }, ckpt_path)
             print(f"  ✓ Saved best checkpoint (loss={best_loss:.4f}) → {ckpt_path}")
 
+        with open(hist_path, "w") as f:
+            json.dump(history, f, indent=2)
+
         if epoch % 10 == 0:
             periodic = os.path.join(args.ckpt_dir, f"epoch_{epoch:03d}.pth")
             torch.save(model.state_dict(), periodic)
 
-    # ─── Save training history ────────────────────────────────────
-    hist_path = os.path.join(args.ckpt_dir, "history.json")
-    with open(hist_path, "w") as f:
-        json.dump(history, f, indent=2)
     print(f"[train] History saved → {hist_path}")
     return model, history
 

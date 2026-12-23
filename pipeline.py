@@ -60,6 +60,14 @@ def load_model(ckpt_path: str, device="cpu") -> StegoAutoencoder:
     return model.to(device)
 
 
+def average_copies(probs: np.ndarray, num_bits: int) -> np.ndarray:
+    """The message is tiled over the whole image: average every copy of each bit."""
+    idx    = np.arange(probs.size) % num_bits
+    sums   = np.bincount(idx, weights=probs, minlength=num_bits)
+    counts = np.bincount(idx, minlength=num_bits)
+    return (sums / counts).astype(np.float32)
+
+
 # ═══════════════════════════════════════════════════════════════
 #  Sender
 # ═══════════════════════════════════════════════════════════════
@@ -86,8 +94,7 @@ def encode(
 
     # Truncate / pad bitstream to fixed model capacity
     if len(bitstream) > msg_bits:
-        print(f"[encode] Warning: bitstream ({len(bitstream)} bits) exceeds msg_bits={msg_bits}. Truncating.")
-        bitstream = bitstream[:msg_bits]
+        raise ValueError(f"Message too long: needs {len(bitstream)} bits, capacity is {msg_bits}.")
     elif len(bitstream) < msg_bits:
         bitstream = np.pad(bitstream, (0, msg_bits - len(bitstream)))
 
@@ -133,7 +140,7 @@ def decode(
     with torch.no_grad():
         bit_probs = model.decode_only(stego_t).squeeze(0).cpu().numpy()
 
-    recovered_bits = (bit_probs >= 0.5).astype(np.uint8)[:bundle["num_bits"]]
+    recovered_bits = (average_copies(bit_probs, bundle["num_bits"]) >= 0.5).astype(np.uint8)
 
     # ── 3. Decrypt (may fail if BER is too high) ────────────────────
     try:
@@ -150,7 +157,7 @@ def decode(
 
 def demo(
     cover_path: str,
-    message:    str = "Hello, this is a secret message hidden with CNN steganography!",
+    message:    str = "Secret payload!",
     ckpt_path:  str = "checkpoints/best_model.pth",
     out_dir:    str = "output",
     msg_bits:   int = 1024,
@@ -218,7 +225,7 @@ def demo(
             t = numpy_to_tensor(attacked_np, device)
             with torch.no_grad():
                 probs = model.decode_only(t).squeeze(0).cpu().numpy()
-            return probs[:len(original_bits)]
+            return average_copies(probs, len(original_bits))
 
         rob = run_robustness_suite(stego_np, original_bits, decode_fn)
 

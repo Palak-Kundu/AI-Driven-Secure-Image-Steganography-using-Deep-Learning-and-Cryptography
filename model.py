@@ -228,7 +228,7 @@ def numpy_to_tensor(img_np: np.ndarray, device="cpu") -> torch.Tensor:
 
 def tensor_to_numpy(t: torch.Tensor) -> np.ndarray:
     """Convert 1x3xHxW float32 tensor → HxWx3 uint8 numpy image."""
-    return (t.squeeze(0).permute(1, 2, 0).clamp(0, 1).cpu().numpy() * 255).astype(np.uint8)
+    return (t.squeeze(0).permute(1, 2, 0).clamp(0, 1).cpu().numpy() * 255).round().astype(np.uint8)
 
 
 def bits_to_tensor(bits: np.ndarray, device="cpu") -> torch.Tensor:
