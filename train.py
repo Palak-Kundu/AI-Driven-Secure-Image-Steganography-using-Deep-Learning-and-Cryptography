@@ -73,6 +73,17 @@ def accuracy_bits(logits: torch.Tensor, target: torch.Tensor) -> float:
     return (pred == target).float().mean().item()
 
 
+def message_accuracy(logits: torch.Tensor, secret: torch.Tensor) -> float:
+    """Accuracy after averaging every copy of each bit, as pipeline.py decodes."""
+    B, total = logits.shape
+    k      = secret.shape[1]
+    idx    = torch.arange(total, device=logits.device) % k
+    sums   = torch.zeros(B, k, device=logits.device).scatter_add_(
+        1, idx.expand(B, -1), torch.sigmoid(logits.detach()))
+    counts = torch.bincount(idx, minlength=k).float()
+    return ((sums / counts >= 0.5).float() == secret).float().mean().item()
+
+
 # ─────────────────────────── Training loop ─────────────────────────
 
 def train(args):
@@ -136,6 +147,7 @@ def train(args):
             frac = min(1.0, (epoch - 1) / args.img_warmup)
             loss_fn.lambda_img = args.img_start + frac * (args.lambda_img - args.img_start)
         acc_by_type = {"clean": [], "jpeg": []}
+        msg_by_type = {"clean": [], "jpeg": []}
         model.train()
         epoch_start = time.time()
         loss_sum, img_sum, bit_sum, acc_sum = 0.0, 0.0, 0.0, 0.0
@@ -175,6 +187,7 @@ def train(args):
             bit_sum  += breakdown["bit_loss"]
             acc_sum  += acc
             acc_by_type["jpeg" if used_jpeg else "clean"].append(acc)
+            msg_by_type["jpeg" if used_jpeg else "clean"].append(message_accuracy(bit_logits, secret))
 
             if (step + 1) % 50 == 0:
                 print(f"  Epoch {epoch}/{args.epochs} | Step {step+1}/{len(loader)} "
@@ -195,6 +208,8 @@ def train(args):
             "psnr_est":   float(-10 * math.log10(max(img_sum / n, 1e-12))),
             "clean_acc":  float(np.mean(acc_by_type["clean"])) if acc_by_type["clean"] else None,
             "jpeg_acc":   float(np.mean(acc_by_type["jpeg"])) if acc_by_type["jpeg"] else None,
+            "clean_msg_acc": float(np.mean(msg_by_type["clean"])) if msg_by_type["clean"] else None,
+            "jpeg_msg_acc":  float(np.mean(msg_by_type["jpeg"])) if msg_by_type["jpeg"] else None,
         }
         history.append(record)
         print(f"[Epoch {epoch:3d}] Loss={record['loss']:.4f} | "
@@ -203,6 +218,8 @@ def train(args):
         show = lambda v: "-" if v is None else f"{v:.4f}"
         print(f"             PSNR~{record['psnr_est']:.1f} dB | clean acc {show(record['clean_acc'])} | "
               f"JPEG acc {show(record['jpeg_acc'])} | lambda_img {record['lambda_img']:.1f}")
+        print(f"             after averaging copies: clean {show(record['clean_msg_acc'])} | "
+              f"JPEG {show(record['jpeg_msg_acc'])}")
 
         # ─── Checkpoint ──────────────────────────────────────────────
         # Update best_loss first so latest.pth stores the up-to-date value
