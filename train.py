@@ -122,7 +122,20 @@ def train(args):
         with open(hist_path) as f:
             history = [r for r in json.load(f) if r["epoch"] < start_epoch]
 
+    # Start from another run's weights only (fresh optimizer, schedule and best loss)
+    if args.init:
+        if args.resume:
+            raise ValueError("Use --init or --resume, not both.")
+        ckpt = torch.load(args.init, map_location=device)
+        model.load_state_dict(ckpt["model_state_dict"])
+        print(f"[train] Initialised weights from {args.init}")
+
     for epoch in range(start_epoch, args.epochs + 1):
+        # Ramp the image weight from img_start up to lambda_img
+        if args.img_warmup > 0:
+            frac = min(1.0, (epoch - 1) / args.img_warmup)
+            loss_fn.lambda_img = args.img_start + frac * (args.lambda_img - args.img_start)
+        acc_by_type = {"clean": [], "jpeg": []}
         model.train()
         epoch_start = time.time()
         loss_sum, img_sum, bit_sum, acc_sum = 0.0, 0.0, 0.0, 0.0
@@ -134,7 +147,8 @@ def train(args):
 
             # ─── optionally apply JPEG augmentation during training ────────
             stego, bit_logits = model(covers, secret)
-            if args.jpeg_aug and np.random.rand() < 0.5:
+            used_jpeg = args.jpeg_aug and np.random.rand() < 0.5
+            if used_jpeg:
                 stego_aug = differentiable_jpeg_ste(stego, quality=np.random.randint(50, 91))
                 bit_logits = model.decoder(stego_aug).view(B, -1)
 
@@ -160,6 +174,7 @@ def train(args):
             img_sum  += breakdown["img_loss"]
             bit_sum  += breakdown["bit_loss"]
             acc_sum  += acc
+            acc_by_type["jpeg" if used_jpeg else "clean"].append(acc)
 
             if (step + 1) % 50 == 0:
                 print(f"  Epoch {epoch}/{args.epochs} | Step {step+1}/{len(loader)} "
@@ -176,16 +191,25 @@ def train(args):
             "bit_acc":    acc_sum  / n,
             "lr":         optimizer.param_groups[0]["lr"],
             "time_s":     round(time.time() - epoch_start, 2),
+            "lambda_img": loss_fn.lambda_img,
+            "psnr_est":   float(-10 * math.log10(max(img_sum / n, 1e-12))),
+            "clean_acc":  float(np.mean(acc_by_type["clean"])) if acc_by_type["clean"] else None,
+            "jpeg_acc":   float(np.mean(acc_by_type["jpeg"])) if acc_by_type["jpeg"] else None,
         }
         history.append(record)
         print(f"[Epoch {epoch:3d}] Loss={record['loss']:.4f} | "
               f"ImgL={record['img_loss']:.5f} | BitL={record['bit_loss']:.4f} | "
               f"BitAcc={record['bit_acc']:.4f} | Time={record['time_s']}s")
+        show = lambda v: "-" if v is None else f"{v:.4f}"
+        print(f"             PSNR~{record['psnr_est']:.1f} dB | clean acc {show(record['clean_acc'])} | "
+              f"JPEG acc {show(record['jpeg_acc'])} | lambda_img {record['lambda_img']:.1f}")
 
         # ─── Checkpoint ──────────────────────────────────────────────
         # Update best_loss first so latest.pth stores the up-to-date value
-        is_best   = record["loss"] < best_loss
-        best_loss = min(best_loss, record["loss"])
+        ramping   = args.img_warmup > 0 and epoch <= args.img_warmup
+        is_best   = not ramping and record["loss"] < best_loss
+        if is_best:
+            best_loss = record["loss"]
 
         # Always save full state so --resume never loses progress
         torch.save({
@@ -235,6 +259,9 @@ def parse_args():
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--jpeg_aug",   action="store_true",      help="Enable JPEG augmentation during training")
     p.add_argument("--resume",     default=None,             help="Path to checkpoint to resume from")
+    p.add_argument("--img_warmup", type=int, default=0,     help="Epochs to ramp lambda_img (0 = no ramp)")
+    p.add_argument("--img_start",  type=float, default=5.0, help="lambda_img at the start of the ramp")
+    p.add_argument("--init",       default=None,            help="Load model weights only from a checkpoint")
     return p.parse_args()
 
 
