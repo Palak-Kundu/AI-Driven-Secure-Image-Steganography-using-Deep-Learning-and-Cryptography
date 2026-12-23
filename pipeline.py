@@ -34,6 +34,7 @@ from crypto_utils import (
 )
 from model import StegoAutoencoder, numpy_to_tensor, tensor_to_numpy, bits_to_tensor
 from metrics import full_metrics_report
+from ecc import ecc_encode, ecc_decode
 from robustness import run_robustness_suite
 
 
@@ -92,11 +93,8 @@ def encode(
     bitstream     = crypto_bundle["bitstream"]      # binary uint8 1-D array
     encrypted_key = crypto_bundle["encrypted_key"]  # base64 string
 
-    # Truncate / pad bitstream to fixed model capacity
-    if len(bitstream) > msg_bits:
-        raise ValueError(f"Message too long: needs {len(bitstream)} bits, capacity is {msg_bits}.")
-    elif len(bitstream) < msg_bits:
-        bitstream = np.pad(bitstream, (0, msg_bits - len(bitstream)))
+    # Add Reed-Solomon parity and fill the fixed model capacity
+    bitstream = ecc_encode(bitstream, msg_bits)
 
     # ── 2. Load cover image ─────────────────────────────────────────
     cover_np  = load_image(cover_path)
@@ -144,7 +142,7 @@ def decode(
 
     # ── 3. Decrypt (may fail if BER is too high) ────────────────────
     try:
-        message = full_decrypt(recovered_bits, bundle["encrypted_key"], private_key)
+        message = full_decrypt(ecc_decode(recovered_bits), bundle["encrypted_key"], private_key)
     except Exception as e:
         message = None
 
